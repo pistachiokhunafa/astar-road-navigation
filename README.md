@@ -1,156 +1,219 @@
-# A* vs Dijkstra on the Delhi road network
+<div align="center">
 
-A C++17 navigation engine that computes optimal routes on a real road network with
-**Dijkstra's algorithm** and **A\* search**, and a benchmark that measures how much the
-A\* heuristic cuts the search.
+# 🗺️ astar-road-navigation
 
-The map is central Delhi from [Overture Maps](https://overturemaps.org) (OpenStreetMap data):
-intersections are graph nodes and road pieces between them are weighted, directed edges.
+**Optimal routing on the real Delhi road network with Dijkstra and A\*, plus a benchmark that measures how much the heuristic saves.**
 
-![Nodes settled by Dijkstra and A* from IIT Delhi to India Gate](docs/explored_iitd_to_india_gate.png)
+[![CI](https://github.com/pistachiokhunafa/astar-road-navigation/actions/workflows/ci.yml/badge.svg)](https://github.com/pistachiokhunafa/astar-road-navigation/actions/workflows/ci.yml)
+![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)
+![CMake](https://img.shields.io/badge/build-CMake-064F8C?logo=cmake&logoColor=white)
+![Python](https://img.shields.io/badge/tooling-Python%203-3776AB?logo=python&logoColor=white)
+![Data](https://img.shields.io/badge/data-OpenStreetMap%20via%20Overture-7EBC6F?logo=openstreetmap&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-## Results
+**235,078 intersections** · **592,492 road arcs** · **1,000 benchmark routes** · **386,677 test checks**
 
-1,000 random source-target pairs on the full graph (235,078 nodes, 592,492 arcs), single-threaded,
-Intel Xeon 2.1 GHz, `-O2`. A\* returned exactly the Dijkstra cost on every query (the benchmark
-aborts on any mismatch). Full tables: [`results/summary.md`](results/summary.md).
+<img src="docs/explored_iitd_to_india_gate.png" width="720" alt="Nodes explored by Dijkstra and A* on the route from IIT Delhi to India Gate">
 
-| Edge weight | Algorithm | Mean nodes settled | Settled vs Dijkstra (mean per query) | Mean time | Speed-up |
+<sub>IIT Delhi → India Gate. Dots are the nodes each algorithm settled (dark = early); red is the route.
+For the shortest route, A* settles <b>2,633</b> nodes and Dijkstra settles <b>38,395</b>. Both find the same 9.56 km route.</sub>
+
+</div>
+
+---
+
+## Contents
+
+- [Highlights](#-highlights)
+- [Results](#-results)
+- [Quick start](#-quick-start)
+- [How it works](#-how-it-works)
+- [Architecture](#-architecture)
+- [Project structure](#-project-structure)
+- [Testing](#-testing)
+- [Reproducing the benchmark](#-reproducing-the-benchmark)
+- [Limitations and roadmap](#-limitations-and-roadmap)
+- [Data and licence](#-data-and-licence)
+
+## ✨ Highlights
+
+- **Real map, not a toy grid.** This is central Delhi from Overture Maps (OpenStreetMap data). It includes one-way streets, and road classes set the speed limits.
+- **Two algorithms, one engine.** Dijkstra and A\* share a single best-first loop. Dijkstra is A\* with `h ≡ 0`, and that case compiles away.
+- **A heuristic that is consistent by proof.** The scale on the great-circle distance is computed from the graph itself, so the heuristic never overestimates on any of the 592k arcs. A test checks every arc.
+- **Fast by design.** The graph is stored in compressed sparse row (CSR) form. Per-node state is reset with epoch stamps instead of O(n) clears, and A\* breaks ties towards the target.
+- **Honest benchmark.** Every configuration runs the same 1,000 random queries. If any optimal configuration disagrees with Dijkstra on even one route cost, the run aborts.
+- **Extras.** Weighted A\* (`f = g + w·h`, at most `w` times the optimal cost), and two priority queues: lazy deletion and an indexed heap with decrease-key.
+
+## 📊 Results
+
+1,000 random source–target pairs, single-threaded, Intel Xeon 2.1 GHz, GCC 13 `-O2`.
+Full tables are in [`results/summary.md`](results/summary.md).
+
+| Edge weight | Algorithm | Nodes settled (mean) | vs Dijkstra | Query time (mean) | Speed-up |
 |---|---|---:|---:|---:|---:|
-| distance (m) | Dijkstra | 116,155 | 1.00 | 18.70 ms | 1.00x |
-| distance (m) | **A\*** | **31,087** | **0.25** | **7.04 ms** | **2.66x** |
-| travel time | Dijkstra | 116,347 | 1.00 | 20.68 ms | 1.00x |
-| travel time | A\* | 78,388 | 0.63 | 17.53 ms | 1.18x |
+| Distance | Dijkstra | 116,155 | 1.00 | 18.70 ms | 1.00× |
+| Distance | **A\*** | **31,087** | **0.25** | **7.04 ms** | **2.66×** |
+| Distance | Weighted A\*, w = 1.25 | 9,722 | 0.09 | 2.17 ms | 8.62× |
+| Travel time | Dijkstra | 116,347 | 1.00 | 20.68 ms | 1.00× |
+| Travel time | A\* | 78,388 | 0.63 | 17.53 ms | 1.18× |
 
-What the numbers say:
+A\* (w = 1) returned exactly Dijkstra's cost on **all 1,000 queries** for both metrics.
 
-* **For shortest distance, A\* settles about a quarter of the nodes Dijkstra does** and is 2.7x
-  faster. The time saving is smaller than the node saving because every A\* push also computes a
-  haversine distance.
-* **For fastest time, A\* helps much less (1.2x).** The heuristic must assume you could drive the
-  straight line at the fastest speed anywhere on the map (120 km/h on the expressways), so it badly
-  underestimates time on 25 km/h residential streets. A weaker lower bound means a wider search.
-* **Weighted A\*** (`f = g + w·h`) trades optimality for speed with a guaranteed bound of `w`. On
-  distance, `w = 1.25` is 8.6x faster than Dijkstra with routes 0.6% longer on average (6.2% worst
-  case); `w = 2` is 100x faster with routes 8.5% longer on average.
-* **Lazy deletion vs decrease-key:** a binary heap with decrease-key (indexed heap) and the simpler
-  "push duplicates, skip stale entries" approach perform within 5% of each other. Lazy Dijkstra
-  pushes 12% more entries (130k vs 116k).
+<table>
+<tr>
+<td><img src="docs/settled_vs_distance.png" alt="Nodes settled against straight-line distance"></td>
+<td><img src="docs/weighted_astar_tradeoff.png" alt="Weighted A* speed-up against extra route cost"></td>
+</tr>
+</table>
 
-| Example: IIT Delhi to India Gate (8.4 km straight line) | Route | Settled | Time |
-|---|---|---:|---:|
-| Dijkstra, distance | 9.56 km | 38,395 | 6.26 ms |
-| A\*, distance | 9.56 km | 2,633 | 0.59 ms |
-| Dijkstra, time | 12.99 min | 36,660 | 6.29 ms |
-| A\*, time | 12.99 min | 18,639 | 3.78 ms |
+**What the numbers mean**
 
-![Search effort against distance](docs/settled_vs_distance.png)
-![Weighted A* trade-off](docs/weighted_astar_tradeoff.png)
+1. **For distance, A\* does about a quarter of Dijkstra's work.** The straight-line distance averages 75% of the true road distance, so it is a strong guide.
+2. **For travel time, A\* helps only about 1.2×.** A lower bound on time has to assume the top speed on the map (120 km/h) along the whole straight line. On average it reaches only 29% of the true travel time. On the longest time-based routes, A\* is even 6% *slower* than Dijkstra, because it computes a haversine on every push.
+3. **Fewer nodes does not mean proportionally less time.** A\* settles 4× fewer nodes but runs 2.7× faster, because each node now costs a heuristic evaluation.
+4. **Weighted A\* is a dial.** At w = 1.25, routes are 0.6% longer on average (6.2% in the worst case) for an 8.6× speed-up. At w = 2, they are 8.5% longer for a 103× speed-up.
+5. **Lazy deletion versus decrease-key** makes less than a 5% difference here. The frontier peaks at about 700 entries, because on a near-planar graph it is the perimeter of the explored region, not its area.
 
-## How it works
+## 🚀 Quick start
 
-### Graph model
+**Requirements:** a C++17 compiler, CMake ≥ 3.16, and Python 3 with `pandas` and `matplotlib` for the plots.
 
-* **Nodes** are Overture *connectors* (intersections and road ends) with latitude/longitude.
-* **Arcs** are the road pieces between consecutive connectors of a segment. Two-way roads give two
-  arcs, one-way roads give one (38,074 one-way arcs). Only drivable classes are kept (motorway to
-  service road), and only the largest strongly connected component, so every query has an answer.
-* **Weights**: length in metres, or free-flow travel time in deciseconds using the posted speed limit,
-  or a default speed per road class (80 km/h motorway down to 15 km/h service road). Weights are
-  integers, rounded up and never below the straight-line length between the endpoints.
-* **Storage**: compressed sparse row (CSR). The arcs out of node `u` are
-  `head[first_out[u] .. first_out[u+1])`. That is two flat arrays, cache-friendly, `O(n + m)` memory.
+```bash
+git clone https://github.com/pistachiokhunafa/astar-road-navigation.git
+cd astar-road-navigation
+gunzip -k data/*.gz                          # the Delhi graph, in DIMACS format
+cmake -S . -B build && cmake --build build -j
+./build/tests data/delhi                     # 386,677 checks, about 3 s
+```
+
+**Route between two points** (latitude, longitude):
+
+```console
+$ ./build/route --graph data/delhi --metric distance --from 28.5450,77.1926 --to 28.6129,77.2295
+graph: 235078 nodes, 592492 arcs; heuristic scale 0.93917
+source node 51031, target node 87332, straight line 8.36 km
+dijkstra     9.56 km   settled   38395  pushes   42234     6.26 ms
+astar        9.56 km   settled    2633  pushes    3196     0.59 ms
+```
+
+Use `--metric time` for the fastest route, `--geojson route.geojson` to export the path (it opens in [geojson.io](https://geojson.io)), and `--explored nodes.csv` to dump the order in which nodes were settled.
+
+## 🧠 How it works
 
 ### Dijkstra
 
-Best-first search from the source ordered by `g(v)`, the best known distance. When a node is popped
-its distance is final (all weights are positive), so the search stops as soon as the target is popped.
-`O((n + m) log n)` with a binary heap.
+Dijkstra keeps `g(v)`, the cost of the best known path from the source to `v`. It repeatedly pops the node with the smallest `g`, marks it final, and relaxes its outgoing arcs. With non-negative weights a popped node is final, so the search can stop as soon as it pops the target. The running time is `O((n + m) log n)` with a binary heap.
 
 ### A\*
 
-The same loop ordered by `f(v) = g(v) + h(v)`, where `h(v)` is a lower bound on the remaining cost.
-Here `h(v) = c · greatcircle(v, target)` with
+A\* runs the same loop but orders nodes by `f(v) = g(v) + h(v)`, where `h(v)` is a lower bound on the remaining cost to the target. With a **consistent** heuristic (`h(u) ≤ w(u,v) + h(v)` for every arc), A\* is exactly Dijkstra on the reduced weights `w(u,v) − h(u) + h(v) ≥ 0`. So it stays optimal, never reopens a node, and settles a subset of the nodes Dijkstra settles.
+
+### The heuristic
 
 ```
-c = min over arcs (u,v) of  weight(u,v) / greatcircle(u,v)
+h(v) = c · greatcircle(v, target)      where   c = min over all arcs (u,v) of  w(u,v) / greatcircle(u,v)
 ```
 
-computed from the graph at load time (`GreatCircleHeuristic::calibrate`). This makes `h`
-**consistent**: for every arc, `h(u) = c·d(u,t) ≤ c·d(u,v) + c·d(v,t) ≤ w(u,v) + h(v)` by the
-triangle inequality and the choice of `c`. A consistent heuristic is admissible, and A\* with it is
-Dijkstra on the reduced weights `w(u,v) - h(u) + h(v) ≥ 0`, so it is optimal and never reopens a node.
+The great-circle distance is a metric, so for every arc
+`h(u) = c·d(u,t) ≤ c·d(u,v) + c·d(v,t) ≤ w(u,v) + h(v)`. That is consistency, proved rather than hoped for.
+This one formula works for both metrics. For distance it gives `c = 0.939`, which is not 1 because coordinates are stored to 10⁻⁶°, about 0.1 m. For travel time it gives `c = 0.300` deciseconds per metre, which is 120 km/h.
 
-* Distance metric: `c = 0.939` (not 1, because node coordinates are stored to 6 decimal places, about
-  0.1 m, which makes a few 1-metre arcs look slightly longer than their weight).
-* Time metric: `c = 0.300` deciseconds per metre, i.e. a top speed of 120 km/h.
+### The engineering
 
-`tests/` checks the consistency inequality on every one of the 592,492 arcs for both metrics.
+| Technique | Why |
+|---|---|
+| **CSR graph** (`first_out`, `head`, `weight`) | The graph never changes, so it is 3 contiguous arrays, 5.7 MB, with each node's arcs adjacent in memory. |
+| **Integer weights, rounded up** | Route costs compare exactly, and each arc stays at least as long as its straight line. |
+| **Epoch-stamped node state** | Starting a query is just `++epoch`, so a query costs `O(work done)`, not `O(n)`. |
+| **Tie-break on larger `g`** | When many nodes share the same `f`, the search runs along the route instead of spreading out. |
+| **Largest strongly connected component** | One-way dead ends are removed, so every query has an answer. |
 
-### Engineering details
+## 🏗️ Architecture
 
-* **No O(n) reset per query.** Per-node state carries an epoch stamp, so a query only touches the
-  nodes it explores. Without this, clearing 235k-entry arrays would dominate short queries.
-* **Two priority queues.** `std::priority_queue` with lazy deletion, and an indexed binary heap with
-  `decrease-key` (`include/indexed_heap.hpp`).
-* **Tie-breaking** on equal `f` prefers the larger `g` (the node nearer the target).
-* **Weighted A\*** does not reopen closed nodes; its cost is still within a factor `w` of optimal,
-  which the tests check.
-
-## Repository layout
-
-```
-include/graph.hpp          CSR graph, DIMACS loader, haversine
-include/indexed_heap.hpp   binary heap with decrease-key
-include/search.hpp         Router: Dijkstra, A*, weighted A*, heuristics
-src/route.cpp              command-line router
-src/bench.cpp              benchmark (writes one CSV row per query and configuration)
-tests/test_search.cpp      unit, randomised and real-map tests
-scripts/fetch_overture_roads.py   builds the graph from Overture Maps
-scripts/analyze.py         results/summary.md and docs/*.png from the CSVs
-data/delhi.*.gz            the graph used for all results (DIMACS format)
+```mermaid
+flowchart LR
+    A[(Overture Maps<br/>S3 GeoParquet)] -->|fetch_overture_roads.py| B[Road segments<br/>+ connectors]
+    B --> C{Build graph}
+    C -->|intersections| N[Nodes]
+    C -->|road pieces, one-ways| E[Directed arcs]
+    N & E --> S[Largest SCC]
+    S --> D[(DIMACS files<br/>.co .d.gr .t.gr)]
+    D --> G[CSR Graph]
+    G --> R[Router]
+    R --> DJ[Dijkstra]
+    R --> AS[A* / weighted A*]
+    DJ & AS --> CLI[route CLI]
+    DJ & AS --> BEN[bench: 1,000 queries × 8 configs]
+    BEN --> AN[analyze.py → tables + plots]
 ```
 
-## Run it
+## 📁 Project structure
+
+```
+astar-road-navigation/
+├── include/
+│   ├── graph.hpp              # CSR graph, DIMACS loader, haversine
+│   ├── indexed_heap.hpp       # binary heap with decrease-key
+│   └── search.hpp             # Router: Dijkstra, A*, weighted A*, heuristics
+├── src/
+│   ├── graph.cpp
+│   ├── search.cpp
+│   ├── route.cpp              # command-line router
+│   └── bench.cpp              # benchmark harness (CSV per query and configuration)
+├── tests/test_search.cpp      # unit, randomised and real-map tests
+├── scripts/
+│   ├── fetch_overture_roads.py   # builds the graph from Overture Maps
+│   └── analyze.py                # results/summary.md + docs/*.png
+├── data/delhi.*.gz            # the graph used for every result
+├── results/                   # raw benchmark CSVs and summary
+└── docs/                      # figures
+```
+
+## 🧪 Testing
 
 ```bash
-gunzip -k data/*.gz
-cmake -S . -B build && cmake --build build -j
+./build/tests              # synthetic tests only
+./build/tests data/delhi   # also checks the real map
+```
 
-./build/tests data/delhi            # 386,677 checks
-./build/route --graph data/delhi --metric distance --from 28.5450,77.1926 --to 28.6129,77.2295
-./build/bench --graph data/delhi --metric distance --queries 1000 --out results/bench_distance.csv
-./build/bench --graph data/delhi --metric time     --queries 1000 --out results/bench_time.csv
+- **Reference implementation:** Dijkstra and A\* are checked against Bellman-Ford on 40 random geometric graphs with one-way arcs, using both priority queues.
+- **Paths, not just costs:** every returned path is re-walked arc by arc, and its cost must equal the reported cost.
+- **A\* never does more work than Dijkstra:** this is asserted on every random query.
+- **Weighted A\* bound:** the cost must be ≤ `w × optimal`, checked for w = 1.5, 2 and 3.
+- **The tests can catch a broken heuristic:** an inadmissible heuristic (`c = 50`) must produce suboptimal routes.
+- **Real map:** the consistency inequality is checked on all 592,492 arcs for both metrics, and A\* must equal Dijkstra on random queries.
+- **Edge cases:** source equals target, an unreachable target, and arc direction.
+
+CI runs the full suite on every push.
+
+## 🔁 Reproducing the benchmark
+
+```bash
+./build/bench --graph data/delhi --metric distance --queries 1000 --seed 42 --out results/bench_distance.csv
+./build/bench --graph data/delhi --metric time     --queries 1000 --seed 42 --out results/bench_time.csv
+./build/route --graph data/delhi --metric distance --from 28.5450,77.1926 --to 28.6129,77.2295 \
+              --explored results/explored_distance.csv --geojson results/route_distance.geojson
 pip install pandas matplotlib && python3 scripts/analyze.py
 ```
 
-To rebuild the map, or another city, from Overture (needs `pyarrow` and `shapely`):
+To build a map of another city (this needs `pyarrow` and `shapely`):
 
 ```bash
-python3 scripts/fetch_overture_roads.py --bbox 77.05,28.50,77.35,28.75 --name delhi --out data
+python3 scripts/fetch_overture_roads.py --bbox 72.77,18.89,72.98,19.27 --name mumbai --out data
 ```
 
-## Tests
+## 🛣️ Limitations and roadmap
 
-* Indexed heap against a brute-force reference.
-* Hand-made graph: correct path, source equals target, unreachable target, one-way arcs.
-* 40 random geometric graphs (30 to 147 nodes, some one-way arcs): Dijkstra and A\* against
-  Bellman-Ford for many source-target pairs, path cost equals reported cost, A\* settles no more
-  nodes than Dijkstra, weighted A\* is within `w` of optimal.
-* A deliberately inadmissible heuristic (`c = 50`) returns suboptimal routes, so the tests would
-  catch a broken lower bound.
-* Real map: the consistency inequality on every arc, and A\* equals Dijkstra on 30 random queries per
-  metric.
+**Current limitations:** speeds are free-flow only (no live traffic), there are no turn costs or turn restrictions, and access restrictions that cover only part of a segment are ignored. The nearest-node lookup is a linear scan.
 
-## Limitations
+- [ ] **ALT landmarks.** These give lower bounds measured in real travel time, which would fix the weak time heuristic.
+- [ ] **Bidirectional search.** Two half-radius searches meet in the middle.
+- [ ] **Contraction hierarchies.** These bring queries under a millisecond on country-sized graphs.
+- [ ] **A k-d tree for snapping** coordinates to the road network.
+- [ ] **Turn costs** and time-dependent weights.
 
-* Free-flow speeds only: no traffic, turn costs or turn restrictions.
-* Access restrictions that apply to part of a segment, or only at some times, are ignored.
-* Nearest-node lookup is a linear scan (fine for a CLI, a k-d tree would be needed for a service).
-* Speed-ups like ALT landmarks, bidirectional search or contraction hierarchies are not implemented.
+## 📜 Data and licence
 
-## Data licence
+Road data is © OpenStreetMap contributors, distributed by the [Overture Maps Foundation](https://overturemaps.org) under the [ODbL](https://opendatacommons.org/licenses/odbl/). It comes from Overture release `2026-11-18.0`, bounding box 77.05,28.50 to 77.35,28.75.
 
-Road data © OpenStreetMap contributors, distributed by the Overture Maps Foundation under the
-[ODbL](https://opendatacommons.org/licenses/odbl/). Overture release `2026-11-18.0`, bounding box
-77.05,28.50 to 77.35,28.75.
+The code is released under the [MIT licence](LICENSE).
