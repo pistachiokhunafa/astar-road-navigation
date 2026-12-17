@@ -1,0 +1,5 @@
+build/
+data/*.co
+data/*.gr
+results/explored_*.csv
+__pycache__/
